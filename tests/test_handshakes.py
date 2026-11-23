@@ -35,9 +35,9 @@ class T(unittest.TestCase):
         self.assertGreater(int(r["ch_len"]), 1200)
         self.assertEqual(r["sh_group"], "11ec")
         self.assertEqual(r["sh_ks_len"], "1120")
-        self.assertEqual(r["outcome"], "success")
+        self.assertEqual(r["observed_state"], "client_encrypted_record_seen")
         self.assertEqual(r["n_hrr"], "0")
-        self.assertEqual(r["cli_finished"], "1")
+        self.assertEqual(r["cli_encrypted_record_seen"], "1")
 
     def test_two_segment_clienthello(self):
         old, synth.MSS = synth.MSS, 1000  # path with a smaller MSS splits the ~1.3 KB hello
@@ -54,7 +54,7 @@ class T(unittest.TestCase):
         (r,), _, _ = run([f])
         self.assertEqual(r["ch_hybrid_offer"], "1")
         self.assertEqual(r["sh_group"], "001d")
-        self.assertEqual(r["outcome"], "success")
+        self.assertEqual(r["observed_state"], "client_encrypted_record_seen")
 
     def test_classical_client(self):
         f = synth.Flow(1.0, "10.0.0.1", 50003).handshake([0x1D, 0x17], [(0x1D, 32)], 0x1D, 32)
@@ -70,28 +70,28 @@ class T(unittest.TestCase):
         self.assertEqual(r["hrr_group"], "11ec")
         self.assertEqual(r["sh_group"], "11ec")
         self.assertEqual(r["ch2_ks_lens"], "1216")
-        self.assertEqual(r["outcome"], "success")
+        self.assertEqual(r["observed_state"], "client_encrypted_record_seen")
 
     def test_half_open(self):
         f = synth.Flow(1.0, "10.0.0.9", 50005).half_open()
         (r,), _, _ = run([f])
         self.assertEqual(r["sh_present"], "1")
-        self.assertEqual(r["cli_finished"], "0")
-        self.assertEqual(r["outcome"], "incomplete")
+        self.assertEqual(r["cli_encrypted_record_seen"], "0")
+        self.assertEqual(r["observed_state"], "no_client_encrypted_record")
         self.assertEqual(r["rst_by"], "c")
         self.assertGreater(int(r["srv_flight_bytes"]), 0)
 
     def test_alert_failure(self):
         f = synth.Flow(1.0, "10.0.0.1", 50006).handshake(HY, [(0x11EC, 1216)], 0x11EC, 1120, alert=True)
         (r,), _, _ = run([f])
-        self.assertEqual(r["outcome"], "failure")
+        self.assertEqual(r["observed_state"], "alert_observed")
         self.assertEqual(r["alert_srv"], "2/40")
 
     def test_retransmission_dedup(self):
         f = synth.Flow(1.0, "10.0.0.1", 50007).handshake(HY, [(0x11EC, 1216), (0x1D, 32)], 0x11EC, 1120, retrans_ch=True)
         (r,), _, _ = run([f])
         self.assertEqual(r["retrans_c"], "1")
-        self.assertEqual(r["outcome"], "success")
+        self.assertEqual(r["observed_state"], "client_encrypted_record_seen")
 
     def test_many_interleaved_connections(self):
         flows = []
@@ -104,8 +104,8 @@ class T(unittest.TestCase):
             flows.append(f)
         rs, n, _ = run(flows)
         self.assertEqual(n, 30)
-        self.assertEqual(sum(r["outcome"] == "incomplete" for r in rs), 10)
-        self.assertEqual(sum(r["outcome"] == "success" for r in rs), 20)
+        self.assertEqual(sum(r["observed_state"] == "no_client_encrypted_record" for r in rs), 10)
+        self.assertEqual(sum(r["observed_state"] == "client_encrypted_record_seen" for r in rs), 20)
 
     def test_port_reuse_same_tuple(self):
         a = synth.Flow(1.0, "10.0.0.1", 50010).handshake(HY, [(0x11EC, 1216)], 0x11EC, 1120)

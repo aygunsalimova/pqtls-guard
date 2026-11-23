@@ -8,9 +8,12 @@ What it extracts (no decryption, no keys):
   ClientHello : length, TCP segments used, offered groups, key-share groups and sizes,
                 supported versions, extension order, fingerprints (cohort keys)
   ServerHello : selected group, key-share size, HelloRetryRequest, cipher suite
-  Flight      : server encrypted records after ServerHello, client Finished seen or not
+  Flight      : server encrypted records and client encrypted records after ServerHello
   TCP         : packets, payload bytes, retransmissions, RST/FIN, timing
-  Outcome     : success / failure (TLS alert) / incomplete (no client Finished)
+  State       : observable encrypted-record, alert, and termination indicators
+
+Note: TLS 1.3 encrypts Finished. A passive sensor cannot distinguish an encrypted
+Finished message from subsequent encrypted application data.
 
 Group codepoints: 0x11EC = X25519MLKEM768, 0x11EB = SecP256r1MLKEM768,
                   0x11ED = SecP384r1MLKEM1024, 0x001D = X25519.
@@ -35,9 +38,9 @@ FIELDS = [
     "ch_versions", "ch_n_ext", "ch_ext_order", "ch_fp_groups", "ch_fp_full",
     "ch_hybrid_offer", "ch_hybrid_share", "ch_grease", "ch2_ks_lens",
     "sh_present", "sh_len", "sh_group", "sh_ks_len", "sh_cipher", "sh_version", "n_hrr", "hrr_group",
-    "srv_flight_records", "srv_flight_bytes", "cli_app_records", "cli_finished",
-    "alert_srv", "alert_cli", "outcome",
-    "t_sh_ms", "t_hs_ms", "tcp_rtt_ms",
+    "srv_flight_records", "srv_flight_bytes", "cli_encrypted_records_after_sh", "cli_encrypted_record_seen",
+    "alert_srv", "alert_cli", "observed_state",
+    "t_sh_ms", "t_first_cli_encrypted_ms", "tcp_rtt_ms",
     "pkts_c", "pkts_s", "bytes_c", "bytes_s", "retrans_c", "retrans_s",
     "rst_by", "fin_c", "fin_s", "duration_ms",
 ]
@@ -366,8 +369,8 @@ def build_record(conn_id, conn):
     r["srv_flight_records"] = len(srv_app)
     r["srv_flight_bytes"] = sum(5 + l for _, l in srv_app)
     cli_app = [(o, l) for (t, o, l) in c_recs[c_hs_end:] if t == 23]
-    r["cli_app_records"] = len(cli_app)
-    r["cli_finished"] = int(bool(cli_app) and bool(parsed))
+    r["cli_encrypted_records_after_sh"] = len(cli_app)
+    r["cli_encrypted_record_seen"] = int(bool(cli_app) and bool(parsed))
     ts_fin = ts_at(c_spans, cli_app[0][0]) if cli_app else None
 
     def alert(recs, stream):
@@ -378,18 +381,18 @@ def build_record(conn_id, conn):
 
     r["alert_srv"] = alert(s_recs, s_stream)
     r["alert_cli"] = alert(c_recs, c_stream)
-    if r["cli_finished"]:
-        r["outcome"] = "success"
-    elif r["alert_srv"] or r["alert_cli"]:
-        r["outcome"] = "failure"
+    if r["alert_srv"] or r["alert_cli"]:
+        r["observed_state"] = "alert_observed"
+    elif r["cli_encrypted_record_seen"]:
+        r["observed_state"] = "client_encrypted_record_seen"
     else:
-        r["outcome"] = "incomplete"
+        r["observed_state"] = "no_client_encrypted_record"
 
     # ---- timing
     if ts_sh is not None and ts_ch_end is not None:
         r["t_sh_ms"] = "%.3f" % ((ts_sh - ts_ch_end) * 1000)
     if ts_fin is not None and ts_ch is not None:
-        r["t_hs_ms"] = "%.3f" % ((ts_fin - ts_ch) * 1000)
+        r["t_first_cli_encrypted_ms"] = "%.3f" % ((ts_fin - ts_ch) * 1000)
     if sd is not None and cd.syn and sd.syn and sd.ts_first is not None:
         r["tcp_rtt_ms"] = "%.3f" % ((sd.ts_first - cd.ts_first) * 1000)
 

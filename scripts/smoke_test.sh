@@ -28,5 +28,16 @@ python -m sensor.handshakes out/hybrid.pcap -o out/hybrid.csv --port 4433
 python - <<'P'
 import pandas as pd
 d = pd.read_csv("out/hybrid.csv")
-print(d[["ch_groups","ch_ks_groups","ch_ks_lens","ch_len","ch_segments","sh_group","sh_ks_len","outcome"]].to_string())
+print(d[[
+    "ch_groups",
+    "ch_ks_groups",
+    "ch_ks_lens",
+    "ch_len",
+    "ch_segments",
+    "sh_group",
+    "sh_ks_len",
+    "cli_encrypted_records_after_sh",
+    "observed_state",
+    "t_first_cli_encrypted_ms",
+]].to_string(index=False))
 P

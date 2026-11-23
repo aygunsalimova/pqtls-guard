@@ -7,3 +7,11 @@ out/
 data/
 results/*.csv
 .vscode/
+
+# Private keys and local test certificates
+server.key
+server.pem
+
+# Local backups
+*.bak
+*.bak.*
