@@ -5,7 +5,7 @@ set -euo pipefail
 mkdir -p out
 docker run --rm -v "$PWD/out:/out" debian:trixie-slim bash -c '
 set -e
-apt-get update -qq >/dev/null && apt-get install -y -qq openssl tcpdump tshark >/dev/null 2>&1
+apt-get update -qq >/dev/null && apt-get install -y -qq openssl tcpdump tshark procps >/dev/null 2>&1
 openssl version
 cd /tmp
 openssl req -x509 -newkey rsa:2048 -nodes -keyout k.pem -out c.pem -subj /CN=localhost -days 2 2>/dev/null
