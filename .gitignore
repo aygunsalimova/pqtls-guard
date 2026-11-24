@@ -5,6 +5,7 @@ out/
 *.pcap
 *.pcapng
 data/
+results/
 results/*.csv
 .vscode/
 
