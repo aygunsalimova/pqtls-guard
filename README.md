@@ -17,3 +17,7 @@ posture drift/downgrade and (2) handshake-exhaustion attacks, with closed-loop m
     pip install -r requirements.txt
     python -m unittest discover -s tests
     bash scripts/smoke_test.sh
+
+    Terminal code:
+    cd ~/pqtls-guard
+    source .venv/bin/activate

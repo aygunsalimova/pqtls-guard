@@ -14,5 +14,6 @@ RUN python3 --version && openssl version
 WORKDIR /app
 
 COPY benign.py /app/benign.py
+COPY concurrent_client.py /app/concurrent_client.py
 
 CMD ["python3", "/app/benign.py"]

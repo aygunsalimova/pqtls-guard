@@ -247,9 +247,18 @@ def stop_telemetry(telemetry):
 
 # client workload execution and offline network-feature extraction
 
-def run_client(output_dir, server_ip, group, rate, duration):
+def run_client(output_dir, server_ip, group, rate, duration,
+               mode="sequential", concurrency=4):
     """Run the controlled TLS workload in a Docker client container."""
     container_name = f"pqtls-client-{output_dir.name}"
+
+    if mode not in ("sequential", "concurrent"):
+        raise ValueError("mode must be 'sequential' or 'concurrent'")
+
+    client_script = (
+        "/app/benign.py" if mode == "sequential"
+        else "/app/concurrent_client.py"
+    )
 
     client_path = output_dir / "client.csv"
     log_path = output_dir / "client.log"
@@ -260,7 +269,7 @@ def run_client(output_dir, server_ip, group, rate, duration):
         "--name", container_name,
         "-v", f"{output_dir}:/results",
         CLIENT_IMAGE,
-        "python3", "/app/benign.py",
+        "python3", client_script,
         "--host", server_ip,
         "--port", str(SERVER_PORT),
         "--group", group,
@@ -268,6 +277,9 @@ def run_client(output_dir, server_ip, group, rate, duration):
         "--duration", str(duration),
         "--output", "/results/client.csv",
     ]
+
+    if mode == "concurrent":
+        command.extend(["--concurrency", str(concurrency)])
 
     started_at = utc_now()
 
@@ -362,11 +374,25 @@ def main():
         default=60,
         help="Client workload duration in seconds.",
     )
+    parser.add_argument(
+        "--mode",
+        choices=["sequential", "concurrent"],
+        default="sequential",
+        help="Client workload execution mode.",
+    )
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=4,
+        help="Maximum simultaneous client connections in concurrent mode.",
+    )
 
     args = parser.parse_args()
 
     if args.rate <= 0 or args.duration <= 0:
         parser.error("--rate and --duration must be positive")
+    if args.concurrency <= 0:
+        parser.error("--concurrency must be positive")
 
     run_id, output_dir = create_run_directory(
         args.group, args.rate
@@ -384,6 +410,8 @@ def main():
             "tls_group": args.group,
             "target_rate_cps": args.rate,
             "client_duration_seconds": args.duration,
+            "client_mode": args.mode,
+            "client_concurrency": args.concurrency,
             "telemetry_interval_seconds": TELEMETRY_INTERVAL,
         },
         "components": {},
@@ -427,6 +455,8 @@ def main():
             args.group,
             args.rate,
             args.duration,
+            args.mode,
+            args.concurrency,
         )
 
         manifest["components"]["client"] = {
