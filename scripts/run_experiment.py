@@ -12,7 +12,6 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parent.parent
 
 SERVER_CONTAINER = "pqtls-server"
@@ -24,6 +23,7 @@ TELEMETRY_INTERVAL = 2.0
 
 
 # imports, configuration, and helper functions
+
 
 def utc_now():
     """Return the current UTC timestamp in ISO 8601 format."""
@@ -43,13 +43,15 @@ def run_command(command, check=True):
 
 def get_server_ip():
     """Discover the server's IPv4 address on its Docker network."""
-    result = run_command([
-        "docker",
-        "inspect",
-        SERVER_CONTAINER,
-        "--format",
-        "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
-    ])
+    result = run_command(
+        [
+            "docker",
+            "inspect",
+            SERVER_CONTAINER,
+            "--format",
+            "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+        ]
+    )
 
     address = result.stdout.strip()
 
@@ -82,6 +84,7 @@ def write_manifest(output_dir, manifest):
 
 # start and manage packet capture and host telemetry
 
+
 def start_capture(run_id, output_dir):
     """Start tcpdump in the server's network namespace."""
     container_name = f"pqtls-capture-{run_id}"
@@ -92,19 +95,30 @@ def start_capture(run_id, output_dir):
     log_file = log_path.open("w")
 
     command = [
-        "docker", "run",
+        "docker",
+        "run",
         "--rm",
-        "--name", container_name,
-        "--network", f"container:{SERVER_CONTAINER}",
-        "-v", f"{output_dir}:/capture",
+        "--name",
+        container_name,
+        "--network",
+        f"container:{SERVER_CONTAINER}",
+        "-v",
+        f"{output_dir}:/capture",
         CAPTURE_IMAGE,
         "tcpdump",
-        "-i", "eth0",
+        "-B",
+        "4096",
+        "-i",
+        "eth0",
         "-nn",
-        "-s", "0",
+        "-s",
+        "0",
         "-U",
-        "-w", "/capture/capture.pcap",
-        "tcp", "port", str(SERVER_PORT),
+        "-w",
+        "/capture/capture.pcap",
+        "tcp",
+        "port",
+        str(SERVER_PORT),
     ]
 
     process = subprocess.Popen(
@@ -120,18 +134,11 @@ def start_capture(run_id, output_dir):
     while time.monotonic() < startup_deadline:
         if process.poll() is not None:
             log_file.close()
-            raise RuntimeError(
-                f"Packet capture failed to start. See {log_path}"
-            )
+            raise RuntimeError(f"Packet capture failed to start. See {log_path}")
 
-        status = run_command([
-            "docker", "inspect",
-            container_name,
-            "--format",
-            "{{.State.Running}}",
-        ], check=False)
+        capture_log = log_path.read_text(errors="replace")
 
-        if status.returncode == 0 and status.stdout.strip() == "true":
+        if "listening on eth0" in capture_log:
             break
 
         time.sleep(0.25)
@@ -150,10 +157,8 @@ def start_capture(run_id, output_dir):
 
         log_file.close()
         raise RuntimeError(
-            f"Packet capture did not become ready within 10 seconds. "
-            f"See {log_path}"
+            f"Packet capture did not become ready within 10 seconds. " f"See {log_path}"
         )
-
 
     return {
         "process": process,
@@ -204,10 +209,14 @@ def start_telemetry(output_dir, duration):
     command = [
         sys.executable,
         str(ROOT / "monitoring" / "host_telemetry.py"),
-        "--container", SERVER_CONTAINER,
-        "--interval", str(TELEMETRY_INTERVAL),
-        "--duration", str(duration + 5),
-        "--output", str(telemetry_path),
+        "--container",
+        SERVER_CONTAINER,
+        "--interval",
+        str(TELEMETRY_INTERVAL),
+        "--duration",
+        str(duration + 5),
+        "--output",
+        str(telemetry_path),
     ]
 
     process = subprocess.Popen(
@@ -247,8 +256,10 @@ def stop_telemetry(telemetry):
 
 # client workload execution and offline network-feature extraction
 
-def run_client(output_dir, server_ip, group, rate, duration,
-               mode="sequential", concurrency=4):
+
+def run_client(
+    output_dir, server_ip, group, rate, duration, mode="sequential", concurrency=4
+):
     """Run the controlled TLS workload in a Docker client container."""
     container_name = f"pqtls-client-{output_dir.name}"
 
@@ -256,26 +267,35 @@ def run_client(output_dir, server_ip, group, rate, duration,
         raise ValueError("mode must be 'sequential' or 'concurrent'")
 
     client_script = (
-        "/app/benign.py" if mode == "sequential"
-        else "/app/concurrent_client.py"
+        "/app/benign.py" if mode == "sequential" else "/app/concurrent_client.py"
     )
 
     client_path = output_dir / "client.csv"
     log_path = output_dir / "client.log"
 
     command = [
-        "docker", "run",
+        "docker",
+        "run",
         "--rm",
-        "--name", container_name,
-        "-v", f"{output_dir}:/results",
+        "--name",
+        container_name,
+        "-v",
+        f"{output_dir}:/results",
         CLIENT_IMAGE,
-        "python3", client_script,
-        "--host", server_ip,
-        "--port", str(SERVER_PORT),
-        "--group", group,
-        "--rate", str(rate),
-        "--duration", str(duration),
-        "--output", "/results/client.csv",
+        "python3",
+        client_script,
+        "--host",
+        server_ip,
+        "--port",
+        str(SERVER_PORT),
+        "--group",
+        group,
+        "--rate",
+        str(rate),
+        "--duration",
+        str(duration),
+        "--output",
+        "/results/client.csv",
     ]
 
     if mode == "concurrent":
@@ -295,9 +315,7 @@ def run_client(output_dir, server_ip, group, rate, duration,
     finished_at = utc_now()
 
     if process.returncode != 0:
-        raise RuntimeError(
-            f"Client workload failed. See {log_path}"
-        )
+        raise RuntimeError(f"Client workload failed. See {log_path}")
 
     if not client_path.exists():
         raise RuntimeError("Client CSV was not created.")
@@ -322,22 +340,21 @@ def extract_network_features(output_dir):
 
     command = [
         sys.executable,
-        "-m", "sensor.handshakes",
+        "-m",
+        "sensor.handshakes",
         str(pcap_path),
-        "-o", str(features_path),
-        "--port", str(SERVER_PORT),
+        "-o",
+        str(features_path),
+        "--port",
+        str(SERVER_PORT),
     ]
 
     result = run_command(command, check=False)
 
-    log_path.write_text(
-        result.stdout + result.stderr
-    )
+    log_path.write_text(result.stdout + result.stderr)
 
     if result.returncode != 0:
-        raise RuntimeError(
-            f"Network feature extraction failed. See {log_path}"
-        )
+        raise RuntimeError(f"Network feature extraction failed. See {log_path}")
 
     if not features_path.exists():
         raise RuntimeError("Network feature CSV was not created.")
@@ -351,6 +368,7 @@ def extract_network_features(output_dir):
 
 
 # main orchestration function and command-line arguments
+
 
 def main():
     parser = argparse.ArgumentParser(
@@ -394,9 +412,7 @@ def main():
     if args.concurrency <= 0:
         parser.error("--concurrency must be positive")
 
-    run_id, output_dir = create_run_directory(
-        args.group, args.rate
-    )
+    run_id, output_dir = create_run_directory(args.group, args.rate)
 
     manifest = {
         "run_id": run_id,
@@ -474,7 +490,6 @@ def main():
         manifest["error"] = str(error)
         raise
 
-
     finally:
         cleanup_errors = []
 
@@ -482,25 +497,21 @@ def main():
             print("\nStopping packet capture...", flush=True)
             try:
                 stop_capture(capture)
-                manifest["components"]["capture"]["finished_at"] = (
-                    capture["finished_at"]
-                )
+                manifest["components"]["capture"]["finished_at"] = capture[
+                    "finished_at"
+                ]
             except Exception as error:
-                cleanup_errors.append(
-                    f"Capture cleanup failed: {error}"
-                )
+                cleanup_errors.append(f"Capture cleanup failed: {error}")
 
         if telemetry is not None:
             print("Waiting for host telemetry...", flush=True)
             try:
                 stop_telemetry(telemetry)
-                manifest["components"]["telemetry"]["finished_at"] = (
-                    telemetry["finished_at"]
-                )
+                manifest["components"]["telemetry"]["finished_at"] = telemetry[
+                    "finished_at"
+                ]
             except Exception as error:
-                cleanup_errors.append(
-                    f"Telemetry cleanup failed: {error}"
-                )
+                cleanup_errors.append(f"Telemetry cleanup failed: {error}")
 
         if cleanup_errors:
             manifest["status"] = "failed"
@@ -510,7 +521,6 @@ def main():
 
         if cleanup_errors:
             raise RuntimeError("; ".join(cleanup_errors))
-
 
     print("\n[4/4] Extracting network features...", flush=True)
 
