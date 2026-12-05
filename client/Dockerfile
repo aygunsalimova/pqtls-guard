@@ -15,5 +15,6 @@ WORKDIR /app
 
 COPY benign.py /app/benign.py
 COPY concurrent_client.py /app/concurrent_client.py
+COPY abandon.py /app/abandon.py
 
 CMD ["python3", "/app/benign.py"]

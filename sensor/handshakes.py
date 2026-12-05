@@ -18,6 +18,7 @@ Finished message from subsequent encrypted application data.
 Group codepoints: 0x11EC = X25519MLKEM768, 0x11EB = SecP256r1MLKEM768,
                   0x11ED = SecP384r1MLKEM1024, 0x001D = X25519.
 """
+
 import argparse
 import csv
 import hashlib
@@ -28,21 +29,66 @@ import dpkt
 
 MASK = 0xFFFFFFFF
 CAP = 96 * 1024  # bytes kept per direction for handshake parsing
-HRR_RANDOM = bytes.fromhex("cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c")
+HRR_RANDOM = bytes.fromhex(
+    "cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c"
+)
 HYBRID_GROUPS = {0x11EC, 0x11EB, 0x11ED}
 IDLE_EVICT_S = 60.0
 
 FIELDS = [
-    "conn_id", "t_start", "src_ip", "src_port", "dst_ip", "dst_port",
-    "ch_present", "ch_malformed", "ch_len", "ch_segments", "ch_groups", "ch_ks_groups", "ch_ks_lens",
-    "ch_versions", "ch_n_ext", "ch_ext_order", "ch_fp_groups", "ch_fp_full",
-    "ch_hybrid_offer", "ch_hybrid_share", "ch_grease", "ch2_ks_lens",
-    "sh_present", "sh_len", "sh_group", "sh_ks_len", "sh_cipher", "sh_version", "n_hrr", "hrr_group",
-    "srv_flight_records", "srv_flight_bytes", "cli_encrypted_records_after_sh", "cli_encrypted_record_seen",
-    "alert_srv", "alert_cli", "observed_state",
-    "t_sh_ms", "t_first_cli_encrypted_ms", "tcp_rtt_ms",
-    "pkts_c", "pkts_s", "bytes_c", "bytes_s", "retrans_c", "retrans_s",
-    "rst_by", "fin_c", "fin_s", "duration_ms",
+    "conn_id",
+    "t_start",
+    "src_ip",
+    "src_port",
+    "dst_ip",
+    "dst_port",
+    "ch_present",
+    "ch_malformed",
+    "ch_len",
+    "ch_segments",
+    "ch_groups",
+    "ch_ks_groups",
+    "ch_ks_lens",
+    "ch_versions",
+    "ch_n_ext",
+    "ch_ext_order",
+    "ch_fp_groups",
+    "ch_fp_full",
+    "ch_hybrid_offer",
+    "ch_hybrid_share",
+    "ch_grease",
+    "ch2_ks_lens",
+    "sh_present",
+    "sh_final_parsed",
+    "sh_len",
+    "sh_group",
+    "sh_ks_len",
+    "sh_cipher",
+    "sh_version",
+    "n_hrr",
+    "hrr_group",
+    "srv_flight_records",
+    "srv_flight_bytes",
+    "cli_encrypted_records_after_sh",
+    "cli_encrypted_record_seen",
+    "cli_encrypted_records_after_final_sh",
+    "cli_encrypted_record_seen_after_final_sh",
+    "alert_srv",
+    "alert_cli",
+    "observed_state",
+    "t_sh_ms",
+    "t_first_cli_encrypted_ms",
+    "tcp_rtt_ms",
+    "pkts_c",
+    "pkts_s",
+    "bytes_c",
+    "bytes_s",
+    "retrans_c",
+    "retrans_s",
+    "rst_by",
+    "fin_c",
+    "fin_s",
+    "duration_ms",
 ]
 
 
@@ -77,7 +123,7 @@ def parse_client_hello(body):
     out = dict(groups=[], ks=[], versions=[], ext_order=[], grease=0, sni=False)
     while p + 4 <= end:
         et, ln = u16(body, p), u16(body, p + 2)
-        d = body[p + 4:p + 4 + ln]
+        d = body[p + 4 : p + 4 + ln]
         p += 4 + ln
         if is_grease(et):
             out["grease"] += 1
@@ -119,13 +165,15 @@ def parse_server_hello(body):
     p += 1 + body[p]
     cipher = u16(body, p)
     p += 3
-    out = dict(cipher=cipher, version=legacy, group=None, ks_len=0, hrr=(rnd == HRR_RANDOM))
+    out = dict(
+        cipher=cipher, version=legacy, group=None, ks_len=0, hrr=(rnd == HRR_RANDOM)
+    )
     if p + 2 <= len(body):
         end = min(len(body), p + 2 + u16(body, p))
         p += 2
         while p + 4 <= end:
             et, ln = u16(body, p), u16(body, p + 2)
-            d = body[p + 4:p + 4 + ln]
+            d = body[p + 4 : p + 4 + ln]
             p += 4 + ln
             if et == 43 and len(d) >= 2:
                 out["version"] = u16(d, 0)
@@ -152,14 +200,18 @@ def walk_records(stream):
 def leading_handshake(stream, recs):
     """Plaintext handshake messages at the start of a stream (CCS records are skipped)."""
     buf = bytearray()
+    stream_offsets = []
     end_idx = 0
     first_end = None
     for i, (t, off, ln) in enumerate(recs):
         if t == 22:
-            buf += stream[off + 5:off + 5 + ln]
+            payload_start = off + 5
+            payload = stream[payload_start : payload_start + ln]
+            buf += payload
+            stream_offsets.extend(range(payload_start, payload_start + len(payload)))
             end_idx = i + 1
             if first_end is None:
-                first_end = off + 5 + ln
+                first_end = payload_start + ln
         elif t == 20:
             end_idx = i + 1
         else:
@@ -168,17 +220,29 @@ def leading_handshake(stream, recs):
     i = 0
     while i + 4 <= len(buf):
         mt = buf[i]
-        ml = int.from_bytes(buf[i + 1:i + 4], "big")
-        body = bytes(buf[i + 4:i + 4 + ml])
-        msgs.append((mt, ml, body, len(body) == ml))
+        ml = int.from_bytes(buf[i + 1 : i + 4], "big")
+        body = bytes(buf[i + 4 : i + 4 + ml])
+        msg_off = stream_offsets[i] if i < len(stream_offsets) else None
+        msgs.append((mt, ml, body, len(body) == ml, msg_off))
         i += 4 + ml
     return msgs, end_idx, first_end
 
 
 # ----------------------------------------------------------------------------- TCP state
 class Direction:
-    __slots__ = ("isn", "segs", "seen", "pkts", "nbytes", "retrans", "syn", "fin", "rst",
-                 "ts_first", "pure_syn")
+    __slots__ = (
+        "isn",
+        "segs",
+        "seen",
+        "pkts",
+        "nbytes",
+        "retrans",
+        "syn",
+        "fin",
+        "rst",
+        "ts_first",
+        "pure_syn",
+    )
 
     def __init__(self):
         self.isn = None
@@ -231,7 +295,7 @@ class Direction:
                 break
             end = rel + len(p)
             if end > cur:
-                out += p[cur - rel:]
+                out += p[cur - rel :]
                 spans.append((cur, end, ts))
                 cur = end
         return bytes(out), spans
@@ -292,8 +356,14 @@ def build_record(conn_id, conn):
         return None  # not TLS (or no ClientHello captured)
 
     r = {f: "" for f in FIELDS}
-    r.update(conn_id=conn_id, t_start="%.6f" % conn.t_first, src_ip=client[0], src_port=client[1],
-             dst_ip=server[0] if server else "", dst_port=server[1] if server else "")
+    r.update(
+        conn_id=conn_id,
+        t_start="%.6f" % conn.t_first,
+        src_ip=client[0],
+        src_port=client[1],
+        dst_ip=server[0] if server else "",
+        dst_port=server[1] if server else "",
+    )
 
     c_recs = walk_records(c_stream)
     s_recs = walk_records(s_stream)
@@ -322,7 +392,9 @@ def build_record(conn_id, conn):
         r["ch_ext_order"] = " ".join(hx(e) for e in ch["ext_order"])
         fpg = r["ch_groups"] + "|" + r["ch_ks_groups"]
         r["ch_fp_groups"] = hashlib.sha1(fpg.encode()).hexdigest()[:10]
-        r["ch_fp_full"] = hashlib.sha1((fpg + "|" + r["ch_ext_order"] + "|" + r["ch_ks_lens"]).encode()).hexdigest()[:10]
+        r["ch_fp_full"] = hashlib.sha1(
+            (fpg + "|" + r["ch_ext_order"] + "|" + r["ch_ks_lens"]).encode()
+        ).hexdigest()[:10]
         r["ch_hybrid_offer"] = int(any(g in HYBRID_GROUPS for g in ch["groups"]))
         r["ch_hybrid_share"] = int(any(g in HYBRID_GROUPS for g, _ in ch["ks"]))
         r["ch_grease"] = ch["grease"]
@@ -343,26 +415,38 @@ def build_record(conn_id, conn):
     r["sh_present"] = int(bool(shs))
     r["n_hrr"] = 0
     final = None
+    final_off = None
     parsed = []
     for m in shs:
         try:
-            parsed.append(parse_server_hello(m[2]))
+            parsed.append((parse_server_hello(m[2]), m[4]))
         except (ValueError, IndexError):
             pass
+
     if parsed:
-        if parsed[0]["hrr"]:
+        first_sh = parsed[0][0]
+        if first_sh["hrr"]:
             r["n_hrr"] = 1
-            r["hrr_group"] = hx(parsed[0]["group"]) if parsed[0]["group"] is not None else ""
-            final = parsed[1] if len(parsed) > 1 else None
+            r["hrr_group"] = (
+                hx(first_sh["group"]) if first_sh["group"] is not None else ""
+            )
+            final_entry = parsed[1] if len(parsed) > 1 else None
         else:
-            final = parsed[0]
-        if final is not None:
-            r["sh_len"] = [m for m in shs if m[3]][-1][1] + 4
-            r["sh_group"] = hx(final["group"]) if final["group"] is not None else ""
-            r["sh_ks_len"] = final["ks_len"]
-            r["sh_cipher"] = hx(final["cipher"])
-            r["sh_version"] = hx(final["version"])
-    ts_sh = ts_at(s_spans, 0) if parsed else None
+            final_entry = parsed[0]
+
+        if final_entry is not None:
+            final, final_off = final_entry
+            if not final["hrr"]:
+                r["sh_len"] = shs[-1][1] + 4
+                r["sh_group"] = (
+                    hx(final["group"]) if final["group"] is not None else ""
+                )
+                r["sh_ks_len"] = final["ks_len"]
+                r["sh_cipher"] = hx(final["cipher"])
+                r["sh_version"] = hx(final["version"])
+
+    r["sh_final_parsed"] = int(final is not None and not final["hrr"])
+    ts_sh = ts_at(s_spans, final_off) if final_off is not None else None
 
     # ---- encrypted flights and finish
     srv_app = [(o, l) for (t, o, l) in s_recs[s_hs_end:] if t == 23]
@@ -371,6 +455,17 @@ def build_record(conn_id, conn):
     cli_app = [(o, l) for (t, o, l) in c_recs[c_hs_end:] if t == 23]
     r["cli_encrypted_records_after_sh"] = len(cli_app)
     r["cli_encrypted_record_seen"] = int(bool(cli_app) and bool(parsed))
+
+    cli_app_after_final_sh = [
+        (o, l) for o, l in cli_app
+        if ts_sh is not None
+        and ts_at(c_spans, o) is not None
+        and ts_at(c_spans, o) > ts_sh
+    ]
+    r["cli_encrypted_records_after_final_sh"] = len(cli_app_after_final_sh)
+    r["cli_encrypted_record_seen_after_final_sh"] = int(
+        bool(cli_app_after_final_sh)
+    )
     ts_fin = ts_at(c_spans, cli_app[0][0]) if cli_app else None
 
     def alert(recs, stream):
@@ -479,10 +574,18 @@ def extract(path, out_csv, ports=None, progress=0):
             a, b = (sip, tcp.sport), (dip, tcp.dport)
             key = (a, b) if a <= b else (b, a)
             c = conns.get(key)
-            pure_syn = (tcp.flags & dpkt.tcp.TH_SYN) and not (tcp.flags & dpkt.tcp.TH_ACK)
-            if c is not None and pure_syn and c.has_data_or_end():
-                emit(c)
-                c = None
+            pure_syn = (tcp.flags & dpkt.tcp.TH_SYN) and not (
+                tcp.flags & dpkt.tcp.TH_ACK
+            )
+            if c is not None and pure_syn:
+                old_dir = c.dirs.get(a)
+                same_syn = (
+                    old_dir is not None and old_dir.syn and old_dir.isn == tcp.seq
+                )
+
+                if not same_syn:
+                    emit(c)
+                    c = None
             if c is None:
                 c = Conn(a, b, ts)
                 conns[key] = c
@@ -498,14 +601,27 @@ def extract(path, out_csv, ports=None, progress=0):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("pcap")
     ap.add_argument("-o", "--out", required=True)
-    ap.add_argument("--port", type=int, action="append", help="only TCP flows touching this port (repeatable)")
-    ap.add_argument("--progress", type=int, default=0, help="print progress every N packets")
+    ap.add_argument(
+        "--port",
+        type=int,
+        action="append",
+        help="only TCP flows touching this port (repeatable)",
+    )
+    ap.add_argument(
+        "--progress", type=int, default=0, help="print progress every N packets"
+    )
     a = ap.parse_args()
-    n_out, n_skip, n_pkts = extract(a.pcap, a.out, set(a.port) if a.port else None, a.progress)
-    print(f"packets read: {n_pkts}  connection records: {n_out}  skipped (not TLS): {n_skip}  -> {a.out}")
+    n_out, n_skip, n_pkts = extract(
+        a.pcap, a.out, set(a.port) if a.port else None, a.progress
+    )
+    print(
+        f"packets read: {n_pkts}  connection records: {n_out}  skipped (not TLS): {n_skip}  -> {a.out}"
+    )
 
 
 if __name__ == "__main__":

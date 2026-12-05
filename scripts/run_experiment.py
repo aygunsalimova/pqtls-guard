@@ -1,4 +1,3 @@
-
 #!/usr/bin/env python3
 """Orchestrate a controlled PQ-TLS experiment."""
 
@@ -128,7 +127,6 @@ def start_capture(run_id, output_dir):
         stderr=subprocess.STDOUT,
     )
 
-
     startup_deadline = time.monotonic() + 10
 
     while time.monotonic() < startup_deadline:
@@ -169,14 +167,15 @@ def start_capture(run_id, output_dir):
     }
 
 
-
 def stop_capture(capture):
-    """Stop tcpdump and allow the PCAP file to close cleanly."""
+    """Stop tcpdump and detect unexpected capture-process termination."""
     process = capture["process"]
     container_name = capture["container_name"]
 
-    if process.poll() is None:
-        stop_result = run_command(
+    unexpected_exit = process.poll() is not None
+
+    if not unexpected_exit:
+        run_command(
             ["docker", "stop", container_name],
             check=False,
         )
@@ -197,6 +196,13 @@ def stop_capture(capture):
 
     capture["log_file"].close()
     capture["finished_at"] = utc_now()
+
+    if unexpected_exit:
+        raise RuntimeError(
+            "Packet capture process exited unexpectedly before cleanup. "
+            f"Exit code: {process.returncode}. "
+            f"See {capture['pcap_path'].parent / 'capture.log'}"
+        )
 
 
 def start_telemetry(output_dir, duration):
@@ -255,20 +261,42 @@ def stop_telemetry(telemetry):
 
 
 # client workload execution and offline network-feature extraction
+def check_capture_health(capture):
+    """Raise an error if the packet capture process has exited."""
+    process = capture["process"]
+    exit_code = process.poll()
+
+    if exit_code is not None:
+        raise RuntimeError(
+            "Packet capture process exited during the experiment. "
+            f"Exit code: {exit_code}. "
+            f"See {capture['pcap_path'].parent / 'capture.log'}"
+        )
 
 
 def run_client(
-    output_dir, server_ip, group, rate, duration, mode="sequential", concurrency=4
+    output_dir,
+    server_ip,
+    group,
+    rate,
+    duration,
+    mode="sequential",
+    concurrency=4,
+    reset_delay=0.02,
+    capture=None,
 ):
     """Run the controlled TLS workload in a Docker client container."""
     container_name = f"pqtls-client-{output_dir.name}"
 
-    if mode not in ("sequential", "concurrent"):
-        raise ValueError("mode must be 'sequential' or 'concurrent'")
+    client_scripts = {
+        "sequential": "/app/benign.py",
+        "concurrent": "/app/concurrent_client.py",
+        "abandon": "/app/abandon.py",
+    }
+    if mode not in client_scripts:
+        raise ValueError(f"Unsupported workload mode: {mode}")
 
-    client_script = (
-        "/app/benign.py" if mode == "sequential" else "/app/concurrent_client.py"
-    )
+    client_script = client_scripts[mode]
 
     client_path = output_dir / "client.csv"
     log_path = output_dir / "client.log"
@@ -298,19 +326,44 @@ def run_client(
         "/results/client.csv",
     ]
 
-    if mode == "concurrent":
+    if mode in ("concurrent", "abandon"):
         command.extend(["--concurrency", str(concurrency)])
+    if mode == "abandon":
+        command.extend(["--reset-delay", str(reset_delay)])
 
     started_at = utc_now()
 
     with log_path.open("w") as log_file:
-        process = subprocess.run(
+        process = subprocess.Popen(
             command,
             cwd=ROOT,
             stdout=log_file,
             stderr=subprocess.STDOUT,
-            check=False,
         )
+
+        try:
+            while process.poll() is None:
+                if capture is not None:
+                    check_capture_health(capture)
+
+                time.sleep(0.2)
+
+        except Exception:
+            subprocess.run(
+                ["docker", "stop", container_name],
+                cwd=ROOT,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+
+            try:
+                process.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+            raise
 
     finished_at = utc_now()
 
@@ -326,6 +379,134 @@ def run_client(
         "started_at": started_at,
         "finished_at": finished_at,
         "exit_code": process.returncode,
+    }
+
+
+def run_mixed_clients(
+    output_dir,
+    server_ip,
+    group,
+    total_rate,
+    duration,
+    concurrency=10,
+    reset_delay=0.02,
+    abandon_fraction=0.5,
+    capture=None,
+):
+    """Run benign and abandonment clients concurrently."""
+    abandon_rate = total_rate * abandon_fraction
+    benign_rate = total_rate - abandon_rate
+    workloads = {
+        "benign": {
+            "script": "/app/concurrent_client.py",
+            "csv": "benign_client.csv",
+            "log": "benign_client.log",
+            "rate": benign_rate,
+        },
+        "abandon": {
+            "script": "/app/abandon.py",
+            "csv": "abandon_client.csv",
+            "log": "abandon_client.log",
+            "rate": abandon_rate,
+        },
+    }
+
+    processes = {}
+    log_files = {}
+    started_at = utc_now()
+
+    try:
+        for name, config in workloads.items():
+            container_name = f"pqtls-{name}-{output_dir.name}"
+            config["container"] = container_name
+            config["csv_path"] = output_dir / config["csv"]
+            config["log_path"] = output_dir / config["log"]
+
+            command = [
+                "docker",
+                "run",
+                "--rm",
+                "--name",
+                container_name,
+                "-v",
+                f"{output_dir}:/results",
+                CLIENT_IMAGE,
+                "python3",
+                config["script"],
+                "--host",
+                server_ip,
+                "--port",
+                str(SERVER_PORT),
+                "--group",
+                group,
+                "--rate",
+                str(config["rate"]),
+                "--duration",
+                str(duration),
+                "--concurrency",
+                str(concurrency),
+                "--output",
+                f"/results/{config['csv']}",
+            ]
+
+            if name == "abandon":
+                command.extend(["--reset-delay", str(reset_delay)])
+
+            log_files[name] = config["log_path"].open("w")
+            processes[name] = subprocess.Popen(
+                command,
+                cwd=ROOT,
+                stdout=log_files[name],
+                stderr=subprocess.STDOUT,
+            )
+
+        while any(p.poll() is None for p in processes.values()):
+            if capture is not None:
+                check_capture_health(capture)
+            time.sleep(0.2)
+
+        for name, process in processes.items():
+            if process.returncode != 0:
+                raise RuntimeError(
+                    f"{name} workload failed. " f"See {workloads[name]['log_path']}"
+                )
+
+        for config in workloads.values():
+            if not config["csv_path"].exists():
+                raise RuntimeError(f"Missing workload CSV: {config['csv_path']}")
+
+    except Exception:
+        for config in workloads.values():
+            if "container" in config:
+                subprocess.run(
+                    ["docker", "stop", config["container"]],
+                    cwd=ROOT,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+        for process in processes.values():
+            try:
+                process.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        raise
+
+    finally:
+        for log_file in log_files.values():
+            log_file.close()
+
+    finished_at = utc_now()
+    return {
+        name: {
+            "csv_path": config["csv_path"],
+            "log_path": config["log_path"],
+            "started_at": started_at,
+            "finished_at": finished_at,
+            "exit_code": processes[name].returncode,
+        }
+        for name, config in workloads.items()
     }
 
 
@@ -394,7 +575,7 @@ def main():
     )
     parser.add_argument(
         "--mode",
-        choices=["sequential", "concurrent"],
+        choices=["sequential", "concurrent", "abandon", "mixed"],
         default="sequential",
         help="Client workload execution mode.",
     )
@@ -405,12 +586,30 @@ def main():
         help="Maximum simultaneous client connections in concurrent mode.",
     )
 
+    parser.add_argument(
+        "--reset-delay",
+        type=float,
+        default=0.02,
+        help="Delay in seconds before resetting after ServerHello (abandon mode).",
+    )
+
+    parser.add_argument(
+        "--abandon-fraction",
+        type=float,
+        default=0.5,
+        help="Fraction of total mixed workload assigned to abandonment (0-1).",
+    )
+
     args = parser.parse_args()
 
     if args.rate <= 0 or args.duration <= 0:
         parser.error("--rate and --duration must be positive")
     if args.concurrency <= 0:
         parser.error("--concurrency must be positive")
+    if args.reset_delay < 0:
+        parser.error("--reset-delay cannot be negative")
+    if not 0 < args.abandon_fraction < 1:
+        parser.error("--abandon-fraction must be between 0 and 1")
 
     run_id, output_dir = create_run_directory(args.group, args.rate)
 
@@ -428,6 +627,9 @@ def main():
             "client_duration_seconds": args.duration,
             "client_mode": args.mode,
             "client_concurrency": args.concurrency,
+            "abandon_reset_delay_seconds": (
+                args.reset_delay if args.mode in ("abandon", "mixed") else None
+            ),
             "telemetry_interval_seconds": TELEMETRY_INTERVAL,
         },
         "components": {},
@@ -444,6 +646,9 @@ def main():
     try:
         server_ip = get_server_ip()
         manifest["configuration"]["server_ip"] = server_ip
+        manifest["configuration"]["abandon_fraction"] = (
+            args.abandon_fraction if args.mode == "mixed" else None
+        )
 
         print(f"Server IP: {server_ip}", flush=True)
 
@@ -465,22 +670,46 @@ def main():
         time.sleep(2)
 
         print("\n[3/4] Running client workload...", flush=True)
-        client = run_client(
-            output_dir,
-            server_ip,
-            args.group,
-            args.rate,
-            args.duration,
-            args.mode,
-            args.concurrency,
-        )
 
-        manifest["components"]["client"] = {
-            "started_at": client["started_at"],
-            "finished_at": client["finished_at"],
-            "exit_code": client["exit_code"],
-            "csv": str(client["csv_path"].relative_to(ROOT)),
-        }
+        if args.mode == "mixed":
+            clients = run_mixed_clients(
+                output_dir,
+                server_ip,
+                args.group,
+                args.rate,
+                args.duration,
+                concurrency=args.concurrency,
+                reset_delay=args.reset_delay,
+                abandon_fraction=args.abandon_fraction,
+                capture=capture,
+            )
+            manifest["components"]["clients"] = {
+                name: {
+                    "started_at": result["started_at"],
+                    "finished_at": result["finished_at"],
+                    "exit_code": result["exit_code"],
+                    "csv": str(result["csv_path"].relative_to(ROOT)),
+                }
+                for name, result in clients.items()
+            }
+        else:
+            client = run_client(
+                output_dir,
+                server_ip,
+                args.group,
+                args.rate,
+                args.duration,
+                args.mode,
+                args.concurrency,
+                reset_delay=args.reset_delay,
+                capture=capture,
+            )
+            manifest["components"]["client"] = {
+                "started_at": client["started_at"],
+                "finished_at": client["finished_at"],
+                "exit_code": client["exit_code"],
+                "csv": str(client["csv_path"].relative_to(ROOT)),
+            }
 
         manifest["status"] = "workload_completed"
         write_manifest(output_dir, manifest)
@@ -494,6 +723,7 @@ def main():
         cleanup_errors = []
 
         if capture is not None:
+            time.sleep(1)  # Allow final packets to reach the capture process.
             print("\nStopping packet capture...", flush=True)
             try:
                 stop_capture(capture)
